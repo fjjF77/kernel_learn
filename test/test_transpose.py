@@ -2,7 +2,7 @@ import pytest
 
 import torch
 
-from kernels.cuda.transpose import cuda_transpose
+from kernels.cuda import cuda_transpose
 
 from kernels.torch.transpose import torch_transpose
 

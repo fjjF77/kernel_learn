@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuotool>61.0", "wheel", "torch", "ninja"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name="kernels"
+version = "0.1.0"
+description = "kernel learn"
+readme = "README.md"
+authors = [
+    {name= "Your Name", email = "your.email@example.com"}
+]
+license = {text = "MIT"}
+requires-python = ">=3.8"
+dependencies = [
+    "torch>=1.10.0",
+    "numpy>=1.20.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=6.0",
+    "pytest-cov",
+    "black",
+    "isort",
+    "flake8",
+]
+
+[tools.setuptools.packages.find]
+where = ["."]
+include = ["kernels*"]
+
+[tool.setuptools.package-data]
+kernels = ["cuda/*.cu"]
+
+[tool.black]
+line-length = 88
+target-version = ['py38']
+
+[tool.isort]
+profile = "black"

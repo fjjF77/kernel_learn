@@ -2,7 +2,7 @@ import pytest
 
 import torch
 
-from kernels.cuda.elementwise import cuda_add
+from kernels.cuda import cuda_add
 
 from kernels.torch.elementwise import torch_add
 

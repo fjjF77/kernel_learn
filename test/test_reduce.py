@@ -2,7 +2,7 @@ import pytest
 
 import torch
 
-from kernels.cuda.reduce import cuda_sum
+from kernels.cuda import cuda_sum
 
 from kernels.torch.reduce import torch_sum
 

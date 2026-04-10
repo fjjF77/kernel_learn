@@ -26,3 +26,10 @@ transpose = load(
     verbose=True,
 )
 cuda_transpose = transpose.cuda_transpose
+
+rmsnorm = load(
+    name="rmsnorm",
+    sources=[os.path.join(cuda_src_dir, "rmsnorm.cu")],
+    verbose=True,
+)
+cuda_rmsnorm = rmsnorm.cuda_rmsnorm

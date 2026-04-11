@@ -33,3 +33,24 @@ rmsnorm = load(
     verbose=True,
 )
 cuda_rmsnorm = rmsnorm.cuda_rmsnorm
+
+rope = load(
+    name="rope",
+    sources=[os.path.join(cuda_src_dir, "rope.cu")],
+    verbose=True,
+)
+cuda_rope = rope.cuda_rope
+
+swiglu = load(
+    name="swiglu",
+    sources=[os.path.join(cuda_src_dir, "swiglu.cu")],
+    verbose=True,
+)
+cuda_swiglu = swiglu.cuda_swiglu
+
+softmax = load(
+    name="softmax",
+    sources=[os.path.join(cuda_src_dir, "softmax.cu")],
+    verbose=True,
+)
+cuda_softmax = softmax.cuda_softmax

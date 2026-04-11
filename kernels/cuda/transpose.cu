@@ -109,7 +109,7 @@ torch::Tensor cuda_transpose(torch::Tensor x){
     torch::Tensor y = torch::empty((n,m), options);
 
     dim3 blocks = dim3( (m+BM-1)/BM, (n+BN-1)/BN, 1);
-    dim3 thhreads = dim3(BM,BN,1);
+    dim3 threads = dim3(BM,BN,1);
 
     transpose<<<blocks, threads>>>(x.data_ptr<float>(), y.data_ptr<float>(), m,n);
     return y;

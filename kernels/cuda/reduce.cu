@@ -1,46 +1,92 @@
 #include <cuda_runtime.h>
 #include <torch/extension.h>
 
-const int WARP_THREAD=32;
-const int THREADS = 32*32;
+const int WARP_SIZE = 32;
+const int THREADS_PER_BLOCK = 256;
 
-__device__ float warp_sum(float val){
-    // warp内部的线程进行相加
-    int mask = WARP_THREAD >> 1;
-    for(;mask>0:mask=mask>>1){
-        __shfl_xor_sync__(0xffffffff, val, mask);
+// Warp内部的线程进行相加
+__device__ float warp_reduce_sum(float val) {
+    #pragma unroll
+    for (int mask = WARP_SIZE >> 1; mask > 0; mask >>= 1) {
+        val += __shfl_xor_sync(0xffffffff, val, mask);
     }
     return val;
 }
 
 
 // 蝶式规约，即2进制收缩
-// thread <<<32*32>>>
-__global__ void sum_kernel(float* x,float* y,int n){
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int lane_id = threadIdx.x / WARP_THREAD;
-    int lane_num = (blockDim.x + WARP_THREAD -1)/ WARP_THREAD; 
-    int warp_id = threadIdx.x % WARP_THREAD;
+__device__ float block_reduce_sum(float val) {
+    __shared__ float smem[32]; // 存储32个warp的结果
     
-    // warp内部可以蝶式规约
-    float val = warp_sum(x[tid]);
+    int warp_id = threadIdx.x / WARP_SIZE;
+    int lane_id = threadIdx.x % WARP_SIZE;
     
-    // 将结果记录到共享内存中，用于后续原子加能够快速找到地址
-    __shared__ float smem[WARP_THREAD];
-    if(warp_id == 0){
-        smem[lane_id] = val;
+    // Warp内部规约
+    val = warp_reduce_sum(val);
+    
+    // 每个warp的lane 0将结果写入共享内存
+    if (lane_id == 0) {
+        smem[warp_id] = val;
     }
-    __syncthreads(); // 防止不同warp的结果出得有时差
+    __syncthreads();
+    
+    // 第一个warp进行最终规约
+    val = (threadIdx.x < WARP_SIZE) ? smem[threadIdx.x] : 0.0f;
+    if (warp_id == 0) {
+        val = warp_reduce_sum(val);
+    }
+    
+    return val;
+}
 
-    // warp间需要原子加
-    if(lane_id == 0){
-        if(warp_id<lane_num){
-            float val = smem[warp_id];
-            atomicAdd(&smem[0], val);
-        }
+// thread <<<32*32>>>
+__global__ void reduce_kernel(const float* __restrict__ x, float* __restrict__ y, int n) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    int stride = blockDim.x * gridDim.x;
+    
+    // 标量加载并累加，防止reduce的数组太大
+    float sum = 0.0f;
+    for (int i = tid; i < n; i += stride) {
+        sum += x[i];
     }
     
-    *y = smem[0];
+    // Block级别的规约
+    sum = block_reduce_sum(sum);
+    
+    // 写入结果
+    if (threadIdx.x == 0) {
+        atomicAdd(y, sum);
+    }
+}
+
+// 向量访存版本：使用float4的reduce kernel
+// thread <<<32*32>>>
+__global__ void reduce_kernel_vectorized(const float* __restrict__ x, float* __restrict__ y, int n) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    int stride = blockDim.x * gridDim.x;
+    
+    // 使用float4进行向量加载，每次加载4个float
+    float sum = 0.0f;
+    int i = tid * 4;
+    
+    // 向量化加载并累加
+    for (; i + 3 < n; i += stride * 4) {
+        float4 vec = reinterpret_cast<const float4*>(x)[i / 4];
+        sum += vec.x + vec.y + vec.z + vec.w;
+    }
+    
+    // 处理剩余元素
+    for (int j = i; j < n; j += stride) {
+        sum += x[j];
+    }
+    
+    // Block级别的规约
+    sum = block_reduce_sum(sum);
+    
+    // 写入结果
+    if (threadIdx.x == 0) {
+        atomicAdd(y, sum);
+    }
 }
 
 
@@ -49,14 +95,43 @@ __global__ void sum_kernel(float* x,float* y,int n){
 torch::Tensor cuda_sum(torch::Tensor x){
     x = x.view(-1);
     int n = x.size(0);
-    int blocks = (n+THREADS-1)/THREADS;
-
+    
+    // 初始化输出为0
     auto options = torch::TensorOptions().dtype(x.dtype()).device(x.device());
-    torch::Tensor y = torch::empty(1, options);
-    sum_kernel<<<blocks, THREADS>>>(x.data_ptr<float>(),y.data_ptr<float>(),n);
+    torch::Tensor y = torch::zeros(1, options);
+    
+    // 使用多个block以充分利用GPU
+    int blocks = min(256, (n + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK);
+    
+    reduce_kernel_scalar<<<blocks, THREADS_PER_BLOCK>>>(x.data_ptr<float>(), y.data_ptr<float>(), n);
+    
     return y;
 }
 
+// pytorch接口函数 - 向量访存版本
+torch::Tensor cuda_sum_vectorized(torch::Tensor x){
+    x = x.view(-1);
+    int n = x.size(0);
+    
+    // 初始化输出为0
+    auto options = torch::TensorOptions().dtype(x.dtype()).device(x.device());
+    torch::Tensor y = torch::zeros(1, options);
+    
+    // 使用多个block以充分利用GPU
+    int blocks = min(256, (n + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK);
+    
+    reduce_kernel_vectorized<<<blocks, THREADS_PER_BLOCK>>>(x.data_ptr<float>(), y.data_ptr<float>(), n);
+    
+    return y;
+}
+
+// 保持向后兼容，默认使用向量访存版本
+torch::Tensor cuda_sum(torch::Tensor x){
+    return cuda_sum_vectorized(x);
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m){
-    m.def("cuda_sum",&cuda_sum,"reduce sum kernel");
+    m.def("cuda_sum", &cuda_sum, "reduce sum kernel (default: vectorized)");
+    m.def("cuda_sum_scalar", &cuda_sum_scalar, "reduce sum kernel (scalar memory access)");
+    m.def("cuda_sum_vectorized", &cuda_sum_vectorized, "reduce sum kernel (vectorized memory access with float4)");
 }
